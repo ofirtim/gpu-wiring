@@ -1,0 +1,96 @@
+name: Laptop wiring report
+description: Share a panel route, monitor connection or power observation from one laptop.
+title: "[Hardware] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **One observation is useful.** Leave anything untested blank or choose Unknown.
+        See [the contribution guide](https://github.com/ofirtim/gpu-wiring/blob/HEAD/CONTRIBUTING.md) for a local scan and comparison.
+        No hardware changes, restart or sleep test are needed. The tool uploads nothing.
+        Share a reviewed excerpt only. Remove service tags, serial numbers, usernames,
+        hostnames, private paths, network details and credentials.
+  - type: input
+    id: model
+    attributes:
+      label: Laptop model and GPU configuration
+      description: Give the model, revision and GPUs if known. Omit the service tag.
+      placeholder: "Alienware m17 R4, Intel UHD and RTX 3080 Laptop"
+    validations:
+      required: true
+  - type: input
+    id: panel
+    attributes:
+      label: Built-in display
+      description: Include resolution, refresh rate and G-SYNC or Advanced Optimus if known.
+      placeholder: "1920 × 1080, 144 Hz, G-SYNC"
+  - type: input
+    id: environment
+    attributes:
+      label: Software and firmware versions
+      description: Tool version, Linux distribution, kernel, desktop session, driver and BIOS if known.
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Selected graphics mode at the first observation
+      description: Use the setting you selected. Choose Unknown if you only have the scan.
+      options:
+        - "Unknown"
+        - "Integrated only"
+        - "Hybrid or automatic"
+        - "Dedicated only"
+        - "Other"
+  - type: textarea
+    id: panel_route
+    attributes:
+      label: Which GPU drove the panel?
+      description: Include the active internal connector and controller or explain what was unclear. Mention any separate GPU used to render an application.
+      placeholder: "Intel owned the active eDP-1. NVIDIA exposed a second inactive panel connector."
+    validations:
+      required: true
+  - type: textarea
+    id: external
+    attributes:
+      label: Monitor connections by physical socket
+      description: If observed, give one line per socket with location, adapter or dock, connector name, GPU and whether the monitor actually displayed a picture.
+      placeholder: |
+        Rear HDMI, direct cable, HDMI-A-1, NVIDIA, picture visible
+        Rear mini DisplayPort, untested
+        Left USB-C, USB-C to DisplayPort cable, DP-2, Intel, connected but blank
+  - type: dropdown
+    id: aga_socket
+    attributes:
+      label: Physical Alienware Graphics Amplifier socket
+      description: Report what you can identify on the chassis. A USB-C port alone does not establish this.
+      options:
+        - "Unknown or not inspected"
+        - "Present"
+        - "Absent"
+  - type: dropdown
+    id: aga_connection
+    attributes:
+      label: Alienware Graphics Amplifier connection during the scan
+      description: Report the actual cable connection separately from socket presence. No reconnection is requested.
+      options:
+        - "Unknown or not applicable"
+        - "Connected"
+        - "Disconnected"
+  - type: textarea
+    id: changes
+    attributes:
+      label: Changes across observations
+      description: If you already have a second scan, describe any Integrated, Hybrid or Dedicated change, monitor hotplug or wake event. Include power source and GPU power readings before and after if available.
+      placeholder: "Same laptop and panel. Hybrid to Dedicated after restart. The active panel moved from Intel to NVIDIA. HDMI stayed on NVIDIA."
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Reviewed evidence
+      description: Paste only relevant redacted lines from the summary, comparison or debug log. Omit raw reports.
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy review
+      options:
+        - label: I checked the title and report for private information before sharing.
+          required: true

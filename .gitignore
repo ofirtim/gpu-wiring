@@ -1,0 +1,17 @@
+/target/
+/dist/
+/reports/
+/local/
+gpu-wiring-[0-9]*/
+summary.txt
+session.txt
+comparison.txt
+share.txt
+*.log
+*.json
+*.jsonl
+*.html
+*.tar.gz
+!examples/*.json
+!examples/*.html
+!tests/fixtures/*.json

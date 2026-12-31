@@ -1,0 +1,18 @@
+[package]
+name = "gpu-wiring"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Read-only Linux laptop GPU routing diagnostics and snapshot comparisons"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rustix = { version = "1", features = ["time"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = "symbols"
