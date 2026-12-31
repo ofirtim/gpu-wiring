@@ -12,6 +12,9 @@ pub struct Snapshot {
     pub debug: Vec<String>,
     pub findings: Vec<Finding>,
     pub modes: Vec<Mode>,
+    /// Evidence for modes available across boots, separate from the live snapshot.
+    #[serde(default)]
+    pub availability: Vec<Mode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -1,5 +1,8 @@
 //! A self-contained report. Snapshot content is used only in escaped text nodes.
-use crate::model::{Gpu, Role, Snapshot};
+use crate::{
+    model::{Gpu, Mode, Role, Snapshot},
+    output::current_route,
+};
 use std::fmt::Write;
 
 const HEAD: &str = r##"<!doctype html>
@@ -254,6 +257,30 @@ fn hardware(out: &mut String, s: &Snapshot) -> std::fmt::Result {
     Ok(())
 }
 
+fn modes(out: &mut String, items: &[Mode]) -> std::fmt::Result {
+    out.push_str("<div class=grid>");
+    if items.is_empty() {
+        out.push_str("<p>No mode assessments were recorded.</p>");
+    }
+    for m in items {
+        let class = match m.status.as_str() {
+            "Observed" | "Recorded off" => "chip",
+            "Seen before" | "Advertised" | "Likely" | "Candidate" | "Panel observed" => "chip warn",
+            _ => "chip uncertain",
+        };
+        write!(
+            out,
+            "<article><div class=bar><h3>{}</h3><span class=\"{class}\">{}</span></div>\
+            <p>{}</p></article>",
+            value(&m.name),
+            value(&m.status),
+            value(&m.evidence)
+        )?;
+    }
+    out.push_str("</div>");
+    Ok(())
+}
+
 fn body(out: &mut String, s: &Snapshot) -> std::fmt::Result {
     let sys = &s.system;
     let active = s.ports.iter().filter(|p| p.active()).count();
@@ -277,26 +304,26 @@ fn body(out: &mut String, s: &Snapshot) -> std::fmt::Result {
         s.ports.len()
     )?;
     routes(out, s)?;
-    out.push_str("<section id=modes><h2>Graphics modes</h2><div class=grid>");
-    if s.modes.is_empty() {
-        out.push_str("<p>No mode assessments were recorded.</p>");
-    }
-    for m in &s.modes {
-        let class = match m.status.as_str() {
-            "Observed" | "Recorded off" => "chip",
-            "Candidate" | "Panel observed" => "chip warn",
-            _ => "chip uncertain",
-        };
+    out.push_str("<section id=modes>");
+    if s.availability.is_empty() {
+        out.push_str("<h2>Graphics modes</h2>");
+        modes(out, &s.modes)?;
+    } else {
         write!(
             out,
-            "<article><div class=bar><h3>{}</h3><span class=\"{class}\">{}</span></div>\
-            <p>{}</p></article>",
-            value(&m.name),
-            value(&m.status),
-            value(&m.evidence)
+            "<h2>Mode availability</h2><p class=note><strong>This scan</strong> · {}</p>",
+            current_route(s)
         )?;
+        modes(out, &s.availability)?;
+        if !s.modes.is_empty() {
+            out.push_str(
+                "<details><summary class=note>Mode evidence from this scan alone</summary>",
+            );
+            modes(out, &s.modes)?;
+            out.push_str("</details>");
+        }
     }
-    out.push_str("</div></section>");
+    out.push_str("</section>");
     hardware(out, s)?;
     out.push_str("<section id=checks><h2>Diagnostic checks</h2><div class=paper>");
     if s.findings.is_empty() {
@@ -356,6 +383,28 @@ mod tests {
     }
 
     #[test]
+    fn mode_estimates_come_before_the_current_scan_details() {
+        let mut s = Snapshot::default();
+        s.modes.push(Mode {
+            name: "Hybrid".into(),
+            status: "Observed".into(),
+            evidence: "Live panel on Intel".into(),
+        });
+        assert!(render(&s).contains("<h2>Graphics modes</h2>"));
+        s.availability.push(Mode {
+            name: "Dedicated".into(),
+            status: "Advertised".into(),
+            evidence: "Firmware <option>".into(),
+        });
+        let html = render(&s);
+        assert!(html.contains("Hybrid layout observed"));
+        assert!(html.contains("Firmware &lt;option&gt;"));
+        let details = html.find("Mode evidence from this scan alone").unwrap();
+        assert!(html.find("Advertised").unwrap() < details);
+        assert!(details < html.find("Live panel on Intel").unwrap());
+    }
+
+    #[test]
     fn escapes_untrusted_fields_including_debug_data() {
         let payload = "</details><script>alert('x')</script>&\"\u{202e}";
         let mut s = Snapshot::default();
@@ -379,6 +428,11 @@ mod tests {
         s.modes.push(Mode {
             status: payload.into(),
             ..Mode::default()
+        });
+        s.availability.push(Mode {
+            name: payload.into(),
+            status: payload.into(),
+            evidence: payload.into(),
         });
         s.note(payload, payload, payload);
         s.debug.push(payload.into());

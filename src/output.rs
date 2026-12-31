@@ -1,6 +1,6 @@
 use crate::{
     html,
-    model::{Snapshot, SCHEMA},
+    model::{Mode, Snapshot, SCHEMA},
 };
 use std::{
     fmt::Write as _,
@@ -9,6 +9,30 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::Path,
 };
+
+/// Describe only the present route, even if a previous scan proved other modes.
+pub(crate) fn current_route(s: &Snapshot) -> &'static str {
+    s.modes
+        .iter()
+        .find_map(|m| match (m.name.as_str(), m.status.as_str()) {
+            ("Dedicated", "Observed") => Some("Dedicated panel route observed"),
+            ("Hybrid", "Observed") => Some("Hybrid layout observed"),
+            ("Integrated", "Recorded off") => {
+                Some("Integrated GPU drives the panel, RTX recorded off")
+            }
+            ("Integrated", "Panel observed") | ("Integrated", "Unverified") => {
+                Some("Integrated GPU drives the panel, discrete GPU shutdown unverified")
+            }
+            _ => None,
+        })
+        .unwrap_or("No graphics mode confirmed")
+}
+
+fn mode_rows(out: &mut String, modes: &[Mode]) {
+    for m in modes {
+        let _ = writeln!(out, "  {:<11} {:<17} {}", m.name, m.status, m.evidence);
+    }
+}
 
 pub fn summary(s: &Snapshot, debug: bool) -> String {
     let mut out = format!(
@@ -44,9 +68,16 @@ pub fn summary(s: &Snapshot, debug: bool) -> String {
             p.name, p.gpu
         );
     }
-    out += "\nMODE EVIDENCE\n";
-    for m in &s.modes {
-        let _ = writeln!(out, "  {:<11} {:<17} {}", m.name, m.status, m.evidence);
+    if s.availability.is_empty() {
+        out += "\nMODE EVIDENCE\n";
+        mode_rows(&mut out, &s.modes);
+    } else {
+        let _ = writeln!(
+            out,
+            "\nThis scan · {}\n\nMODE AVAILABILITY",
+            current_route(s)
+        );
+        mode_rows(&mut out, &s.availability);
     }
     out += "\nCONTROLLERS\n";
     for g in &s.gpus {
@@ -69,6 +100,10 @@ pub fn summary(s: &Snapshot, debug: bool) -> String {
         let _ = writeln!(out, "  [{}] {}  {}", f.level, f.code, f.text);
     }
     if debug {
+        if !s.availability.is_empty() && !s.modes.is_empty() {
+            out += "\nMODE EVIDENCE · THIS SCAN ONLY\n";
+            mode_rows(&mut out, &s.modes);
+        }
         out += "\nDEBUG · EVIDENCE\n";
         for c in &s.controls {
             let _ = writeln!(
@@ -119,7 +154,13 @@ pub fn share(s: &Snapshot) -> String {
             let _ = writeln!(out, "  {} · {state}", p.name);
         }
     }
-    for m in &s.modes {
+    let modes = if s.availability.is_empty() {
+        &s.modes
+    } else {
+        let _ = writeln!(out, "This scan · {}\nMode availability", current_route(s));
+        &s.availability
+    };
+    for m in modes {
         let _ = writeln!(out, "{} · {}", m.name, m.status);
     }
     for c in s.controls.iter().filter(|c| c.source == "owner") {
@@ -183,4 +224,39 @@ pub fn load(path: &Path) -> Result<Snapshot, String> {
         return Err("Invalid or oversized inventory.".into());
     }
     Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn availability_and_current_route_have_separate_evidence() {
+        let mut s = Snapshot::default();
+        s.modes.push(Mode {
+            name: "Dedicated".into(),
+            status: "Observed".into(),
+            evidence: "Discrete display".into(),
+        });
+        s.modes.push(Mode {
+            name: "Hybrid".into(),
+            status: "Unknown".into(),
+            evidence: "No integrated display in this scan".into(),
+        });
+        assert!(summary(&s, false).contains("Discrete display"));
+        assert!(share(&s).contains("Dedicated · Observed"));
+        s.availability = s.modes.clone();
+        s.availability[1].status = "Seen before".into();
+        s.availability[1].evidence = "Earlier local evidence".into();
+        let plain = summary(&s, false);
+        assert!(plain.contains("This scan · Dedicated panel route observed"));
+        assert!(plain.contains("Seen before"));
+        assert!(!plain.contains("No integrated display in this scan"));
+        let verbose = summary(&s, true);
+        assert!(verbose.contains("No integrated display in this scan"));
+        let excerpt = share(&s);
+        assert!(excerpt.contains("Hybrid · Seen before"));
+        assert!(!excerpt.contains("Earlier local evidence"));
+        assert!(!excerpt.contains("Hybrid · Unknown"));
+    }
 }

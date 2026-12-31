@@ -1,4 +1,5 @@
 //! Keep what is observable separate from product documentation and policy.
+use crate::history::{ambiguous, graphics_driver};
 use crate::model::{Mode, Port, Role, Snapshot};
 use std::collections::BTreeSet;
 
@@ -53,31 +54,11 @@ pub fn diagnose(s: &mut Snapshot) {
         .ports
         .iter()
         .any(|p| !p.internal && p.active() && role(s, p) == Role::Discrete);
-    let driver = s.gpus.iter().any(|g| {
-        g.role == Role::Discrete
-            && matches!(
-                g.driver.as_deref(),
-                Some("amdgpu" | "nvidia" | "nouveau" | "i915" | "xe" | "radeon")
-            )
-    });
-    let known_control = s.controls.iter().any(|c| {
-        let k = c.name.to_ascii_lowercase().replace([' ', '_', '-'], "");
-        (c.source == "alienware-control" && c.name == "mux_module" && c.value == "loaded")
-            || matches!(c.source.as_str(), "firmware" | "platform")
-                && (k.starts_with("hybridgraphics")
-                    || k.starts_with("enablehybridgraphics")
-                    || matches!(
-                        k.as_str(),
-                        "gpumuxmode"
-                            | "graphicsmux"
-                            | "gpumode"
-                            | "muxswitch"
-                            | "advancedoptimus"
-                            | "switchablegraphics"
-                            | "graphicsmode"
-                            | "graphicsswitch"
-                    ))
-    });
+    let driver = s
+        .gpus
+        .iter()
+        .any(|g| g.role == Role::Discrete && graphics_driver(g.driver.as_deref()));
+    let known_control = crate::switches::detect(s).mux_hint;
     let fresh = s.controls.iter().any(|c| {
         c.source == "alienware-control" && c.name == "rtx_off_record" && c.value == "fresh"
     });
@@ -108,6 +89,9 @@ pub fn diagnose(s: &mut Snapshot) {
     if panel == Role::Integrated && d_output {
         s.note("info","split-display","An external screen is active on the discrete GPU while the panel is on integrated graphics. The external screen can keep that GPU awake.");
     }
+    if d_output {
+        s.note("warn","external.in-use","At least one active screen depends on the discrete GPU. An integrated-only setup could lose those outputs.");
+    }
     let mut alerts = Vec::new();
     let mut external = BTreeSet::new();
     for p in s.ports.iter().filter(|p| !p.internal) {
@@ -134,8 +118,15 @@ pub fn diagnose(s: &mut Snapshot) {
     } else {
         add(s,"Dedicated","Unknown","No discrete panel path was established. A discrete HDMI port or GPU alone is insufficient.");
     }
-    if panel == Role::Integrated && driver {
+    if panel == Role::Integrated && driver && !ambiguous(s) {
         add(s,"Hybrid","Observed","The integrated GPU drives the panel alongside a discrete graphics driver. App rendering and offload support need separate evidence.");
+    } else if panel == Role::Integrated && driver {
+        add(
+            s,
+            "Hybrid",
+            "Unverified",
+            "Extra or unidentified graphics hardware makes the built-in discrete GPU ambiguous.",
+        );
     } else if panel == Role::Integrated && dgpu {
         add(s,"Hybrid","Unverified","The panel uses integrated graphics. A discrete device is visible but no usable graphics driver was identified.");
     } else if (panel == Role::Discrete && (i_endpoint || known_control))
@@ -169,5 +160,6 @@ pub fn diagnose(s: &mut Snapshot) {
             "Need a working integrated panel route and separate evidence of discrete GPU shutdown.",
         );
     }
-    s.note("info","next-step","Save a baseline with the panel on. Attach a monitor to one socket and rescan. Compare two reports to see route changes. Use only modes already supported by your laptop.");
+    crate::availability::assess(s, &[]);
+    s.note("info","next-step","If you normally use another supported mode, run diagnose in that mode with the panel on. Saved scans can establish which routes have worked on this laptop.");
 }

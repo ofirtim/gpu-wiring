@@ -7,6 +7,7 @@ use std::{
 fn run(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_gpu-wiring"))
         .current_dir(dir)
+        .env("XDG_STATE_HOME", dir.join("state"))
         .args(args)
         .output()
         .unwrap()
@@ -100,4 +101,40 @@ fn watch_logs_start_and_end() {
     for line in data.lines() {
         let _: gpu_wiring::model::Snapshot = serde_json::from_str(line).unwrap();
     }
+}
+#[test]
+fn no_history_and_plain_scans_have_no_side_effects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let out = run(dir, &["scan", "--json", "--amplifier", "connected"]);
+    assert!(out.status.success());
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(data["availability"].as_array().unwrap().len(), 3);
+    assert!(data["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "amplifier" && c["value"] == "connected"));
+    assert!(fs::read_dir(dir).unwrap().next().is_none());
+    let instant = run(
+        dir,
+        &[
+            "diagnose",
+            "--seconds",
+            "0",
+            "--no-history",
+            "--save",
+            "first",
+        ],
+    );
+    assert!(instant.status.success());
+    assert!(!dir.join("state").exists());
+    let broken = dir.join("state/gpu-wiring");
+    fs::create_dir_all(&broken).unwrap();
+    let file = broken.join("routes-v1.json");
+    fs::write(&file, b"bad").unwrap();
+    let next = run(dir, &["scan", "--save", "next"]);
+    assert!(next.status.success());
+    assert!(String::from_utf8_lossy(&next.stdout).contains("history.read"));
+    assert_eq!(fs::read(&file).unwrap(), b"bad");
 }

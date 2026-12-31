@@ -1,4 +1,5 @@
 //! Diff connector observations using hardware identity rather than card numbers.
+use crate::history::Record;
 use crate::model::{Port, Role, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -88,8 +89,9 @@ pub fn compare(a: &Snapshot, b: &Snapshot) -> Result<String, String> {
             (g.role, h.role),
             (Role::Integrated, Role::Discrete) | (Role::Discrete, Role::Integrated)
         ) && g.pci_id != h.pci_id
-            && !a.system.model.is_empty()
-            && !a.system.vendor.is_empty()
+            && Record::observe(a)
+                .zip(Record::observe(b))
+                .is_some_and(|(left, right)| left.matches(&right))
         {
             out+="Panel controller changed between integrated and discrete. On the same laptop and panel this is strong evidence of a working display MUX.\n";
         } else {
@@ -114,6 +116,7 @@ pub fn compare(a: &Snapshot, b: &Snapshot) -> Result<String, String> {
     if changes == 0 {
         out += "No connector, driver, policy or power differences detected.\n";
     }
+    out += "Mode evidence in each snapshot (without history)\n";
     for key in ["Dedicated", "Hybrid", "Integrated"] {
         let status = |s: &Snapshot| {
             s.modes

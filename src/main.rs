@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use gpu_wiring::{capture, compare, engine, output, session};
+use gpu_wiring::{capture_with_amplifier, compare, engine, history::History, output, session};
 use std::{
     env,
     io::Write,
@@ -25,14 +25,18 @@ Timed options
   --seconds N      Observation window in seconds, at most 3600
   --interval N     Seconds per sample, 1 to 300 (default 2)
   --port NAME      Owner label: hdmi, dp, mini-dp, usb-c, dock, other
-  --amplifier S    Owner observation: present, absent, connected, unknown
 
 Scan and session options
+  --amplifier S    Owner observation: present, absent, connected, unknown
   --save DIR       Create a new local folder. diagnose creates one automatically.
   --debug          Include driver, firmware and connector evidence
   --pid PID        Sample the selected application's graphics counters for 1s
   --html           Also export a static offline report (requires saved output)
   --against DIR    Compare final state with one previous scan
+  --no-history     Skip automatic local route history for this run
+
+Saved scans remember matching panel routes under XDG_STATE_HOME/gpu-wiring.
+Plain scans consult that history without writing. --against accepts older scans.
 
 No root, driver changes, automatic switching, uploads or reboots. Review before sharing.";
 
@@ -98,6 +102,7 @@ fn run() -> Result<(), String> {
         _ => return Err("Unknown command. See --help.".into()),
     }
     let (mut json, mut debug, mut html) = (false, false, false);
+    let mut remember = true;
     let (mut dir, mut pid, mut against, mut port, mut amplifier) = (None, None, None, None, None);
     let (mut seconds, mut interval) = (30, 2);
     while let Some(key) = args.next() {
@@ -107,6 +112,7 @@ fn run() -> Result<(), String> {
             "--json" if !timed && !debug && against.is_none() => json = true,
             "--debug" if !json => debug = true,
             "--html" => html = true,
+            "--no-history" => remember = false,
             "--pid" => pid = Some(number(args.next(), 1, 4194304)?),
             "--seconds" if timed => {
                 seconds = number(args.next(), if guided { 0 } else { 1 }, 3600)?
@@ -124,7 +130,7 @@ fn run() -> Result<(), String> {
                         .ok_or("Choose a port label from --help.")?,
                 )
             }
-            "--amplifier" if timed => {
+            "--amplifier" => {
                 amplifier = Some(
                     args.next()
                         .filter(|v| {
@@ -151,10 +157,21 @@ fn run() -> Result<(), String> {
     if guided {
         eprintln!("GPU Wiring · guided diagnostic\nReading Linux display routes, PCI power and graphics settings…");
     }
-    let mut s = capture(Path::new("/"));
+    let mut s = capture_with_amplifier(Path::new("/"), amplifier.as_deref());
     if let Some(p) = &previous {
         compare::compare(p, &s)?;
     }
+    let mut state = History::directory().filter(|_| remember);
+    let mut history_error = false;
+    let mut history = match state.as_deref().map(History::load).transpose() {
+        Ok(h) => h.unwrap_or_default(),
+        Err(_) => {
+            state = None;
+            history_error = true;
+            History::default()
+        }
+    };
+    let mut eligible = history.apply(&mut s, previous.as_ref());
     if guided && dir.is_none() {
         dir = Some(format!("gpu-wiring-{}", s.unix_time).into());
     }
@@ -173,14 +190,28 @@ fn run() -> Result<(), String> {
                 port: port.as_deref(),
                 amplifier: amplifier.as_deref(),
             };
-            s = session::run(d, s, &opts).map_err(|e| format!("Session incomplete: {e}"))?;
+            s = session::run(d, s, &opts, &mut history, &mut eligible)
+                .map_err(|e| format!("Session incomplete: {e}"))?;
         }
     }
     if let Some(p) = pid {
         engine::probe(&mut s, p);
     }
+    if history_error {
+        s.note("warn","history.read","Local mode history is unreadable or unsafe. Ignoring it and leaving the file unchanged.");
+    }
     if let Some(d) = &dir {
         output::save(d, &s, html).map_err(|e| format!("Could not finish writing reports: {e}"))?;
+        if let Some(base) = state.filter(|_| eligible) {
+            match history.save(&base) {
+                Ok(()) => {
+                    eprintln!("Local mode history updated. Use --no-history for an isolated run.")
+                }
+                Err(_) => eprintln!(
+                    "Could not update the private mode history. The report is still saved."
+                ),
+            }
+        }
     }
     if json {
         println!(

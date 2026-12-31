@@ -53,6 +53,13 @@ pub fn assess(s: &mut Snapshot) {
                 .iter()
                 .any(|other| other.gpu == p.gpu && other.name.starts_with("HDMI-"))
     });
+    if s.controls
+        .iter()
+        .any(|c| c.source == "owner" && c.name == "amplifier" && c.value == "connected")
+    {
+        s.note("warn","m17-reference.amplifier","An amplifier is connected. The discrete endpoints may belong to the external hardware.");
+        return;
+    }
     if s.gpus.iter().filter(|g| g.role == Role::Discrete).count() > 1 {
         s.note("warn","m17-reference.multiple","Multiple discrete GPUs are visible. Identify any eGPU or amplifier before drawing conclusions about the laptop sockets.");
         return;

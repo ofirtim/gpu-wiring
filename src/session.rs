@@ -1,6 +1,6 @@
 //! Guided and unattended captures use the same bounded, read-only loop.
 use crate::{
-    capture, compare,
+    capture_with_amplifier, compare,
     model::{Control, Snapshot},
     output,
 };
@@ -21,18 +21,13 @@ pub struct Session<'a> {
     pub amplifier: Option<&'a str>,
 }
 fn annotate(s: &mut Snapshot, options: &Session<'_>) {
-    for (name, value) in [
-        ("test_socket", options.port),
-        ("amplifier", options.amplifier),
-    ] {
-        if let Some(value) = value {
-            s.controls.push(Control {
-                source: "owner".into(),
-                name: name.into(),
-                value: value.into(),
-                choices: vec![],
-            });
-        }
+    if let Some(value) = options.port {
+        s.controls.push(Control {
+            source: "owner".into(),
+            name: "test_socket".into(),
+            value: value.into(),
+            choices: vec![],
+        });
     }
 }
 fn log(f: &mut File, s: &Snapshot) -> io::Result<()> {
@@ -67,7 +62,13 @@ fn observed_outputs(s: &Snapshot) -> BTreeSet<String> {
         .collect()
 }
 
-pub fn run(dir: &Path, mut current: Snapshot, o: &Session<'_>) -> io::Result<Snapshot> {
+pub fn run(
+    dir: &Path,
+    mut current: Snapshot,
+    o: &Session<'_>,
+    history: &mut crate::history::History,
+    eligible: &mut bool,
+) -> io::Result<Snapshot> {
     annotate(&mut current, o);
     let mut events = output::file(&dir.join("events.jsonl"))?;
     let mut session = output::file(&dir.join("session.txt"))?;
@@ -117,8 +118,9 @@ pub fn run(dir: &Path, mut current: Snapshot, o: &Session<'_>) -> io::Result<Sna
                 .saturating_sub(start.elapsed())
                 .min(Duration::from_secs(o.interval.into())),
         );
-        let mut next = capture(Path::new("/"));
+        let mut next = capture_with_amplifier(Path::new("/"), o.amplifier);
         annotate(&mut next, o);
+        *eligible |= history.apply(&mut next, None);
         samples += 1;
         let now = start.elapsed().as_secs();
         if compare::changed(&current, &next) {

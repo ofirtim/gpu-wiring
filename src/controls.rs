@@ -49,16 +49,16 @@ fn read(path: &Path, limit: u64) -> Option<String> {
 
 // Allow only discrete settings and enumerated values. Neither raw attribute names
 // nor arbitrary firmware strings (e.g., asset tags and passwords) enter the log.
-fn key(raw: &str) -> String {
+pub(crate) fn key(raw: &str) -> String {
     raw.chars()
         .filter(|c| !matches!(c, ' ' | '-' | '_' | '/' | '(' | ')'))
         .map(|c| c.to_ascii_lowercase())
         .collect()
 }
 
-fn firmware_name(raw: &str) -> Option<&'static str> {
+pub(crate) fn firmware_name(raw: &str) -> Option<&'static str> {
     Some(match key(raw).as_str() {
-        "hybridgraphics" | "enablehybridgraphics" => "HybridGraphics",
+        "hybridgraphics" | "enablehybridgraphics" | "hybridgraphicsmode" => "HybridGraphics",
         "hybridgraphicsadvancedoptimus"
         | "enablehybridgraphicsadvancedoptimus"
         | "hybridgraphicsadvancedoptimuswhenavailable"
@@ -78,13 +78,55 @@ fn firmware_name(raw: &str) -> Option<&'static str> {
         "graphicsmux" => "GraphicsMux",
         "muxswitch" | "gpumuxswitch" => "MuxSwitch",
         "gpumuxmode" => "gpu_mux_mode",
-        "dgpudisable" => "dgpu_disable",
+        "dgpudisable" | "disabledgpu" | "disablediscretegraphics" => "dgpu_disable",
         "egpuenable" => "egpu_enable",
         _ => return None,
     })
 }
 
-fn firmware_value(raw: &str) -> Option<String> {
+// Explicit mode names only. The wider value allowlist below also accepts
+// ambiguous labels for debugging without translating them into mode claims.
+pub(crate) enum Choice {
+    Dedicated,
+    Hybrid,
+    Integrated,
+}
+
+pub(crate) fn named_choice(normalized: &str) -> Option<Choice> {
+    match normalized {
+        "discrete"
+        | "discretegraphics"
+        | "discreteonly"
+        | "discretegraphicsonly"
+        | "discretegpu"
+        | "discretegpuonly"
+        | "dgpu"
+        | "dgpuonly"
+        | "dedicated"
+        | "dedicatedgraphics"
+        | "dedicatedgraphicsonly"
+        | "dedicatedonly"
+        | "dedicatedgpu"
+        | "dedicatedgpuonly"
+        | "nvidiagpuonly" => Some(Choice::Dedicated),
+        "hybrid" | "hybridgraphics" | "hybridmode" | "mshybrid" | "optimus" | "optimushybrid"
+        | "nvidiaoptimus" => Some(Choice::Hybrid),
+        "integrated"
+        | "integratedgraphics"
+        | "integratedonly"
+        | "integratedgraphicsonly"
+        | "integratedgpu"
+        | "integratedgpuonly"
+        | "igpu"
+        | "igpuonly"
+        | "uma"
+        | "umaonly"
+        | "umagraphics" => Some(Choice::Integrated),
+        _ => None,
+    }
+}
+
+pub(crate) fn firmware_value(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.len() > 48
         || !raw
@@ -93,7 +135,11 @@ fn firmware_value(raw: &str) -> Option<String> {
     {
         return None;
     }
-    match key(raw).as_str() {
+    let normalized = key(raw);
+    if named_choice(&normalized).is_some() {
+        return Some(raw.to_owned());
+    }
+    match normalized.as_str() {
         "0"
         | "1"
         | "2"
@@ -111,39 +157,16 @@ fn firmware_value(raw: &str) -> Option<String> {
         | "default"
         | "dynamic"
         | "dynamicgraphics"
-        | "hybrid"
-        | "hybridgraphics"
-        | "hybridmode"
         | "switchable"
         | "switchablegraphics"
-        | "optimus"
         | "advancedoptimus"
-        | "optimushybrid"
         | "hybridgraphicsadvancedoptimus"
-        | "integrated"
-        | "integratedgraphics"
-        | "integratedonly"
-        | "igpu"
-        | "igpuonly"
-        | "discrete"
-        | "discretegraphics"
-        | "discreteonly"
-        | "dgpu"
-        | "dgpuonly"
-        | "dedicated"
-        | "dedicatedgraphics"
-        | "nvidiagpuonly"
-        | "nvidiaoptimus"
-        | "uma"
-        | "umaonly"
-        | "umagraphics"
         | "intel"
         | "amd"
         | "nvidia"
         | "standard"
         | "eco"
-        | "ultimate"
-        | "mshybrid" => Some(raw.to_owned()),
+        | "ultimate" => Some(raw.to_owned()),
         _ => None,
     }
 }
@@ -308,9 +331,69 @@ fn sleep_ms() -> Option<u64> {
     None
 }
 
+// An unloaded panel helper can still be indexed for the running kernel.
+// Check only the actual module entry, never dependency names or other kernels.
+fn mux_indexed(root: &Path) -> bool {
+    let Some(release) = read(&root.join("proc/sys/kernel/osrelease"), 128) else {
+        return false;
+    };
+    if matches!(release.as_str(), "" | "." | "..")
+        || !release
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+    {
+        return false;
+    }
+    let Some((dir, index)) = ["lib/modules", "usr/lib/modules"]
+        .into_iter()
+        .find_map(|base| {
+            let dir = root.join(base).join(&release);
+            read(&dir.join("modules.dep"), 8 * 1024 * 1024).map(|index| (dir, index))
+        })
+    else {
+        return false;
+    };
+    index.lines().any(|line| {
+        let Some((entry, _)) = line.split_once(':') else {
+            return false;
+        };
+        let module = entry.rsplit('/').next().unwrap_or_default();
+        let Some((name, ext)) = module.split_once(".ko") else {
+            return false;
+        };
+        matches!(name, "alienware_mux" | "alienware-mux")
+            && matches!(ext, "" | ".gz" | ".xz" | ".zst")
+            && Path::new(entry)
+                .components()
+                .all(|p| matches!(p, std::path::Component::Normal(_)))
+            && dir.join(entry).is_file()
+    })
+}
+
+fn mux_installed(root: &Path, s: &Snapshot) -> bool {
+    if ![&s.system.vendor, &s.system.model].iter().any(|name| {
+        name.split_whitespace()
+            .next()
+            .is_some_and(|v| v.eq_ignore_ascii_case("alienware"))
+    }) {
+        return false;
+    }
+    if root == Path::new("/") {
+        // The installed driver index is a static hint for one CLI invocation.
+        // Live module presence is checked again on every timed sample.
+        static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *INSTALLED.get_or_init(|| mux_indexed(root))
+    } else {
+        mux_indexed(root)
+    }
+}
+
 fn alienware(root: &Path, s: &mut Snapshot, blocked: bool, sleep: Option<u64>) {
     if root.join("sys/module/alienware_mux").is_dir() {
         record(s, AW, "mux_module", "loaded", vec![]);
+    } else if mux_installed(root, s) {
+        record(s, AW, "mux_module", "installed", vec![]);
+        s.debug.push("The running kernel has an installed alienware_mux module. It is unloaded and hardware compatibility is unverified.".into());
     }
     let pending = root.join("run/alienware-graphics-mux-pending");
     if pending.is_file() {
@@ -323,7 +406,13 @@ fn alienware(root: &Path, s: &mut Snapshot, blocked: bool, sleep: Option<u64>) {
     }
     let marker = root.join("run/alienware-rail-signal-off");
     let live = root.join("run/alienware-graphics-integrated").is_file();
-    if !live && !marker.is_file() && !s.controls.iter().any(|c| c.source == AW) {
+    if !live
+        && !marker.is_file()
+        && !s
+            .controls
+            .iter()
+            .any(|c| c.source == AW && c.value != "installed")
+    {
         return;
     }
     if blocked || live {
@@ -542,5 +631,75 @@ mod tests {
         collect(tmp.path(), &mut s);
         assert!(s.controls.is_empty() && s.modes.is_empty());
         assert!(!s.debug.is_empty());
+    }
+
+    #[test]
+    fn mux_lookup_requires_the_index_and_module_for_this_kernel() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let scan = || {
+            let mut s = intel();
+            collect(root, &mut s);
+            value(&s, "mux_module").map(String::from)
+        };
+        let module = "updates/dkms/alienware_mux.ko.zst";
+        let dir = root.join("usr/lib/modules/7.4-test+1");
+        put(root, "proc/sys/kernel/osrelease", "7.4-other");
+        put(&dir, "modules.dep", &format!("{module}:\n"));
+        put(&dir, module, "");
+        assert_eq!(scan(), None);
+        put(root, "proc/sys/kernel/osrelease", "7.4-test+1\n");
+        assert_eq!(scan().as_deref(), Some("installed"));
+        let mut other = Snapshot::default();
+        collect(root, &mut other);
+        assert_eq!(value(&other, "mux_module"), None);
+        put(
+            &dir,
+            "modules.dep",
+            &format!("other.ko: {module}\n{module}.bak:\n"),
+        );
+        put(&dir, &format!("{module}.bak"), "");
+        assert_eq!(scan(), None);
+        put(&dir, "modules.dep", "updates/alienware-mux.ko.xz:\n");
+        assert_eq!(scan(), None);
+        put(&dir, "updates/alienware-mux.ko.xz", "");
+        assert_eq!(scan().as_deref(), Some("installed"));
+        fs::create_dir_all(root.join("sys/module/alienware_mux")).unwrap();
+        assert_eq!(scan().as_deref(), Some("loaded"));
+    }
+
+    #[test]
+    fn module_lookup_stays_within_release_paths() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let modules = root.join("lib/modules");
+        put(&modules, "7-test/modules.dep", "../alienware_mux.ko:\n");
+        put(&modules, "alienware_mux.ko", "");
+        put(root, "proc/sys/kernel/osrelease", "7-test");
+        assert!(!mux_indexed(root));
+        put(&modules, "modules.dep", "alienware_mux.ko:\n");
+        for name in [".", "..", "7-test/..", "", "/"] {
+            put(root, "proc/sys/kernel/osrelease", name);
+            assert!(!mux_indexed(root));
+        }
+    }
+
+    #[test]
+    fn firmware_selector_exposes_only_recognized_graphics_options() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let setting =
+            root.join("sys/class/firmware-attributes/dell-wmi-sysman/attributes/GraphicsMode");
+        put(&setting, "current_value", "Hybrid");
+        put(
+            &setting,
+            "possible_values",
+            "Discrete Graphics Only;Hybrid;Integrated Graphics Only;PRIVATE;\n",
+        );
+        let mut s = Snapshot::default();
+        collect(root, &mut s);
+        let hints = crate::switches::detect(&s);
+        assert!(hints.hybrid.is_some() && hints.integrated.is_some() && hints.dedicated.is_some());
+        assert!(!serde_json::to_string(&s).unwrap().contains("PRIVATE"));
     }
 }
